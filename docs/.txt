@@ -1,0 +1,7 @@
+project_master_doc.md
+interview_guide.md
+project_scorecard.md
+final_review.md
+project_evolution_analysis.md
+
+main to know12

@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(is authoritative\\\\|project_master_doc.md)",
+      "Bash(grep -l \"Authoritative reference\\\\|authoritative\\\\|project_master_doc.md is authoritative\\\\|project_master_doc.md` is authoritative\\\\|project_master_doc.md` supersedes\\\\|project_master_doc.md\\\\` is authoritative\" architecture.md features.md project_overview.md product_positioning.md interview_guide.md)",
+      "Bash(grep -n \"^# APPROVED$\" documentation_verification_audit.md)"
+    ]
+  }
+}
