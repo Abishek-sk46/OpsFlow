@@ -2,8 +2,10 @@ from dataclasses import asdict
 import uuid
 
 from django.core.exceptions import ObjectDoesNotExist
+from django.db import IntegrityError, transaction
 from rest_framework import status
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from ai.api.serializers import AgentQuerySerializer
@@ -15,6 +17,9 @@ from ai.supervisor.main import run_supervisor
 from ai.models import Request  # ✅ NEW IMPORT
 
 class AgentQueryAPIView(APIView):
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "agent_query"
+
     def post(self, request):
         request_id = generate_request_id()
         trace = TraceContext(request_id=request_id)
@@ -57,21 +62,122 @@ class AgentQueryAPIView(APIView):
             )
 
         validated_data = serializer.validated_data
+        raw_idempotency_key = request.headers.get("Idempotency-Key")
+        idempotency_key = (
+            raw_idempotency_key.strip() if raw_idempotency_key is not None else None
+        ) or None
+        user_id = validated_data.get("user_id")
+        db_user_id = str(user_id) if user_id is not None else None
 
-        # ✅ NEW: Create Request record in DB
-        db_request = Request.objects.create(
-            request_id=request_id,
-            user_id=validated_data.get("user_id"),
-            input_text=validated_data["message"],
-            status="pending",
-        )
+        try:
+            with transaction.atomic():
+                db_request = Request.objects.create(
+                    request_id=request_id,
+                    user_id=db_user_id,
+                    idempotency_key=idempotency_key,
+                    input_text=validated_data["message"],
+                    status="pending",
+                )
+        except IntegrityError:
+            if not idempotency_key:
+                raise
+
+            existing = Request.objects.select_related("response").get(
+                user_id=db_user_id,
+                idempotency_key=idempotency_key,
+            )
+            try:
+                existing_response = existing.response
+            except ObjectDoesNotExist:
+                existing_response = None
+
+            log_event(
+                event="idempotent_replay",
+                layer="api",
+                request_id=existing.request_id,
+                idempotency_key=idempotency_key,
+                status=existing.status,
+            )
+
+            replay_headers = {"X-Idempotent-Replay": "true"}
+
+            if existing.status in {"queued", "processing", "pending"}:
+                return Response(
+                    {
+                        "status": "accepted",
+                        "selected_agent": None,
+                        "result": {
+                            "request_id": existing.request_id,
+                            "status": existing.status,
+                            "message": "Request is being processed asynchronously",
+                        },
+                        "error": None,
+                        "meta": (
+                            existing_response.metadata
+                            if existing_response and existing_response.metadata
+                            else {"async": True, "request_id": existing.request_id}
+                        ),
+                    },
+                    status=status.HTTP_202_ACCEPTED,
+                    headers=replay_headers,
+                )
+
+            if existing.status == "failed":
+                return Response(
+                    {
+                        "status": "failure",
+                        "selected_agent": None,
+                        "result": None,
+                        "error": {
+                            "code": (
+                                existing_response.error_code
+                                if existing_response and existing_response.error_code
+                                else "INTERNAL_ERROR"
+                            ),
+                            "message": (
+                                existing_response.error_message
+                                if existing_response and existing_response.error_message
+                                else "Request failed"
+                            ),
+                            "details": {},
+                        },
+                        "meta": (
+                            existing_response.metadata
+                            if existing_response and existing_response.metadata
+                            else {"request_id": existing.request_id}
+                        ),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                    headers=replay_headers,
+                )
+
+            output_data = existing_response.output_data if existing_response else None
+            selected_agent = (
+                output_data.get("agent") if isinstance(output_data, dict) else None
+            )
+            return Response(
+                {
+                    "status": "success",
+                    "selected_agent": selected_agent,
+                    "result": output_data,
+                    "error": None,
+                    "meta": (
+                        existing_response.metadata
+                        if existing_response and existing_response.metadata
+                        else {"request_id": existing.request_id}
+                    ),
+                },
+                status=status.HTTP_200_OK,
+                headers=replay_headers,
+            )
 
         request_contract = RequestContract(
-            user_id=validated_data.get("user_id"),
+            user_id=user_id,
             message=validated_data["message"],
             context=validated_data.get("context", {}),
             constraints=validated_data.get("constraints", {}),
             agent=validated_data.get("agent"),
+            idempotency_key=idempotency_key,
         )
 
         log_event(

@@ -16,6 +16,7 @@ class RequestContract:
     context: Dict[str, Any] = field(default_factory=dict)
     constraints: Dict[str, Any] = field(default_factory=dict)
     agent: Optional[str] = None
+    idempotency_key: Optional[str] = None
 
 
 @dataclass

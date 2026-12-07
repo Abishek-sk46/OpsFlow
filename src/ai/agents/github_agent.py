@@ -1,5 +1,7 @@
+import httpx
 from langgraph.prebuilt import create_react_agent
 
+from ai.tools.clients.github_client import TransientGitHubError
 from ai.tools.github_tool import github_tools
 from ai.core.llm import get_llm
 from ai.core.contracts import AgentResultContract, ErrorContract
@@ -54,6 +56,9 @@ def run_github_agent(request, model=None, checkpointer=None):
             error=None,
             meta={},
         )
+
+    except (httpx.TimeoutException, httpx.RequestError, TransientGitHubError):
+        raise
 
     except Exception as exc:
         return AgentResultContract(
