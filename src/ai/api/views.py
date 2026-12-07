@@ -1,6 +1,7 @@
 from dataclasses import asdict
 import uuid
 
+from django.core.exceptions import ObjectDoesNotExist
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -70,6 +71,7 @@ class AgentQueryAPIView(APIView):
             message=validated_data["message"],
             context=validated_data.get("context", {}),
             constraints=validated_data.get("constraints", {}),
+            agent=validated_data.get("agent"),
         )
 
         log_event(
@@ -111,4 +113,35 @@ class AgentQueryAPIView(APIView):
             return Response(response_data, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(response_data, status=status.HTTP_200_OK)
+
+
+class AgentRequestStatusAPIView(APIView):
+    def get(self, request, request_id):
+        try:
+            request_obj = Request.objects.select_related("response").get(
+                request_id=request_id
+            )
+        except Request.DoesNotExist:
+            return Response(
+                {"error": "Request not found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            response_obj = request_obj.response
+        except ObjectDoesNotExist:
+            response_obj = None
+
+        return Response(
+            {
+                "request_id": request_obj.request_id,
+                "status": request_obj.status,
+                "output_data": response_obj.output_data if response_obj else None,
+                "error_code": response_obj.error_code if response_obj else None,
+                "error_message": response_obj.error_message if response_obj else None,
+                "metadata": response_obj.metadata if response_obj else None,
+                "created_at": request_obj.created_at,
+            },
+            status=status.HTTP_200_OK,
+        )
 

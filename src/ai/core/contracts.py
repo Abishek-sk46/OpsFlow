@@ -15,6 +15,7 @@ class RequestContract:
     message: str = ""
     context: Dict[str, Any] = field(default_factory=dict)
     constraints: Dict[str, Any] = field(default_factory=dict)
+    agent: Optional[str] = None
 
 
 @dataclass
