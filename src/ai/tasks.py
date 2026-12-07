@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import httpx
 from celery import shared_task
 from django.utils import timezone
 
@@ -7,6 +8,7 @@ from ai.core.error_utils import map_exception_to_error_contract
 from ai.core.logger import log_event
 from ai.core.tracing import TraceContext
 from ai.models import Request, Response, ToolExecution
+from ai.tools.clients.github_client import TransientGitHubError
 
 
 def _extract_agent_output_text(output) -> str:
@@ -34,7 +36,16 @@ def serialize_result(result):
     }
 
 
-@shared_task(bind=True)
+@shared_task(
+    bind=True,
+    autoretry_for=(httpx.TimeoutException, httpx.RequestError, TransientGitHubError),
+    max_retries=3,
+    retry_backoff=True,
+    retry_jitter=True,
+    acks_late=True,
+    time_limit=60,
+    soft_time_limit=50,
+)
 def execute_github_issue_task(self, request_data: dict):
     request_id = request_data.get("request_id")
     trace = TraceContext(request_id=request_id or "unknown")
@@ -152,6 +163,46 @@ def execute_github_issue_task(self, request_data: dict):
         )
 
         return serialize_result(result)
+
+    except (httpx.TimeoutException, httpx.RequestError, TransientGitHubError) as e:
+        retries = getattr(self.request, "retries", 0)
+        max_retries = getattr(self, "max_retries", 3)
+        retries_exhausted = retries >= max_retries
+        error_contract = map_exception_to_error_contract(e)
+
+        log_event(
+            event="task_transient_error" if not retries_exhausted else "task_failed",
+            layer="celery",
+            request_id=request_id or "unknown",
+            retries=retries,
+            max_retries=max_retries,
+            error_code=error_contract.code,
+            error_message=error_contract.message,
+        )
+        trace.add_step(
+            layer="celery",
+            event="task_transient_error" if not retries_exhausted else "task_failed",
+            retries=retries,
+            error_code=error_contract.code,
+            error_message=error_contract.message,
+        )
+
+        if retries_exhausted and request_obj is not None:
+            request_obj.status = "failed"
+            request_obj.save()
+
+            Response.objects.update_or_create(
+                request=request_obj,
+                defaults={
+                    "output_data": None,
+                    "status": "failed",
+                    "error_code": error_contract.code,
+                    "error_message": error_contract.message,
+                    "metadata": trace.to_dict(),
+                },
+            )
+
+        raise e
 
     except Exception as e:
         error_contract = map_exception_to_error_contract(e)

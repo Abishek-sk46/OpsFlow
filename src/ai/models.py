@@ -4,13 +4,29 @@ from django.db import models
 class Request(models.Model):
     request_id = models.CharField(max_length=100, unique=True)
     user_id = models.CharField(max_length=100, null=True, blank=True)
+    idempotency_key = models.CharField(
+        max_length=128, null=True, blank=True, db_index=True
+    )
 
     input_text = models.TextField()
 
-    # pending → success / failure
+    # pending → queued → processing → completed / failed
     status = models.CharField(max_length=20, default="pending")
 
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user_id", "idempotency_key"],
+                condition=models.Q(idempotency_key__isnull=False),
+                name="unique_user_idempotency_key",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["user_id", "created_at"]),
+            models.Index(fields=["status"]),
+        ]
 
     def __str__(self):
         return self.request_id

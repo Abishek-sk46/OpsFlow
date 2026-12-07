@@ -1,3 +1,4 @@
+import httpx
 from langchain_core.tools import tool
 from langchain_core.runnables import RunnableConfig
 import os
@@ -5,7 +6,7 @@ import os
 from ai.core.contracts import ToolResultContract, ErrorContract
 from ai.core.logger import log_event
 
-from ai.tools.clients.github_client import GitHubClient
+from ai.tools.clients.github_client import GitHubClient, TransientGitHubError
 
 from ai.models import Request, ToolExecution
 from django.utils import timezone
@@ -206,6 +207,16 @@ def create_github_issue(
             ),
             meta={"repo": repo},
         )
+
+    except (httpx.TimeoutException, httpx.RequestError, TransientGitHubError) as exc:
+        log_event(
+            event="tool_transient_failure",
+            layer="tool",
+            request_id=request_id or "unknown",
+            tool_name="create_github_issue",
+            error_message=str(exc),
+        )
+        raise
 
     except Exception as exc:
         # ❌ unexpected failure (network, timeout, etc.)
