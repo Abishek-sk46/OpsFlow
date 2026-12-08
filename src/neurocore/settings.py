@@ -11,7 +11,10 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
 from pathlib import Path
-from decouple import config 
+from decouple import Csv, config
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -21,22 +24,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = config('SECRET_KEY', default='django-insecure-dbs6a(1d=b0wm=kjpw8f_*$q!75t5h2#0+avzx413igq3$7$22')
+SECRET_KEY = config('SECRET_KEY', default='django-insecure-local-dev-key')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = config('DEBUG', default=True, cast=bool)
+DEBUG = config('DEBUG', default=False, cast=bool)
 
-# API Keys
-GOOGLE_API_KEY = config('GOOGLE_API_KEY', default=None)
-OPENAI_API_KEY = config('OPENAI_API_KEY', default=None)
-
-ALLOWED_HOSTS = []
-
-
-import os
-from dotenv import load_dotenv
-
-load_dotenv()
+ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1', cast=Csv())
 
 # Application definition
 
@@ -89,11 +82,11 @@ WSGI_APPLICATION = 'neurocore.wsgi.application'
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
-        'NAME': 'ai_orchestration_db',
-        'USER': 'postgres',
-        'PASSWORD': 'postgres',
-        'HOST': 'localhost',
-        'PORT': '5433',
+        'NAME': config('DB_NAME', default='ai_orchestration_db'),
+        'USER': config('DB_USER', default='postgres'),
+        'PASSWORD': config('DB_PASSWORD', default='postgres'),
+        'HOST': config('DB_HOST', default='localhost'),
+        'PORT': config('DB_PORT', default='5433'),
     }
 }
 
@@ -138,15 +131,18 @@ STATIC_URL = 'static/'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-OPENAI_API_KEY = config('OPENAI_API_KEY', default=None, cast=str)
+OPENAI_API_KEY = config('OPENAI_API_KEY', default=None)
 
-PERMIT_API_KEY = config('PERMIT_API_KEY', default=None, cast=str)
+PERMIT_API_KEY = config('PERMIT_API_KEY', default=None)
 
-PERMIT_PDP_ENDPOINT = config('PERMIT_PDP_ENDPOINT', default="https://cloudpdp.api.permit.io", cast=str)
+PERMIT_PDP_ENDPOINT = config(
+    'PERMIT_PDP_URL',
+    default=config('PERMIT_PDP_ENDPOINT', default='https://cloudpdp.api.permit.io'),
+)
 
 
-CELERY_BROKER_URL = "redis://localhost:6379/0"
-CELERY_RESULT_BACKEND = "redis://localhost:6379/1"
+CELERY_BROKER_URL = config('CELERY_BROKER_URL', default='redis://localhost:6379/0')
+CELERY_RESULT_BACKEND = config('CELERY_RESULT_BACKEND', default='redis://localhost:6379/1')
 
 REDIS_URL = config("REDIS_URL", default=None)
 
@@ -179,5 +175,28 @@ REST_FRAMEWORK = {
         "anon": "20/min",
         "user": "60/min",
         "agent_query": "20/min",
+    },
+}
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "verbose": {
+            "format": "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "verbose",
+        },
+    },
+    "loggers": {
+        "ai": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
     },
 }

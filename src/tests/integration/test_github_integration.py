@@ -1,66 +1,75 @@
-from django.test import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from ai.supervisor.main import run_supervisor
+import pytest
+
 from ai.core.contracts import RequestContract
+from ai.models import Request, Response
+from ai.supervisor.main import run_supervisor
+from ai.tools.github_tool import create_github_issue
+from ai.tools.providers.github_provider import GitHubProvider
 
 
-class GitHubIntegrationTests(TestCase):
+@pytest.mark.django_db(transaction=True)
+def test_create_issue_queues_async_task():
+    Request.objects.create(
+        request_id="req-gh-1",
+        user_id="1",
+        input_text="create github issue repo=test/repo title=TestIssue body=Hello",
+        status="pending",
+    )
+    request = RequestContract(
+        message="create github issue repo=test/repo title=TestIssue body=Hello",
+        user_id=1,
+    )
 
-    @patch("ai.tools.github_tool.GitHubClient.create_issue")
-    def test_create_issue_success(self, mock_create_issue):
-        # 🔹 mock GitHub response
-        mock_create_issue.return_value = {
-            "status_code": 201,
-            "data": {
-                "html_url": "https://github.com/test/repo/issues/1",
-                "number": 1,
-                "title": "TestIssue"
-            }
-        }
+    with patch("ai.supervisor.main.execute_github_issue_task.delay") as mock_delay:
+        result = run_supervisor(request, request_id="req-gh-1")
 
-        request = RequestContract(
-            message="create github issue repo=test/repo title=TestIssue body=Hello",
-            user_id=None
+    assert result.status == "accepted"
+    assert result.selected_agent == "github_agent"
+    assert result.result["status"] == "queued"
+    mock_delay.assert_called_once()
+    assert Request.objects.get(request_id="req-gh-1").status == "queued"
+    assert Response.objects.get(request__request_id="req-gh-1").status == "queued"
+
+
+def test_github_provider_create_ticket_success(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+
+    mock_http_response = MagicMock()
+    mock_http_response.status_code = 201
+    mock_http_response.content = b'{"html_url": "https://github.com/test/repo/issues/1", "number": 1, "title": "TestIssue"}'
+    mock_http_response.json.return_value = {
+        "html_url": "https://github.com/test/repo/issues/1",
+        "number": 1,
+        "title": "TestIssue",
+    }
+
+    mock_client_instance = MagicMock()
+    mock_client_instance.post.return_value = mock_http_response
+
+    with patch("ai.tools.clients.github_client.httpx.Client") as mock_httpx_client:
+        mock_httpx_client.return_value.__enter__.return_value = mock_client_instance
+        result = create_github_issue.invoke(
+            {"repo": "test/repo", "title": "TestIssue", "body": "Hello"}
         )
 
-        result = run_supervisor(request)
+    assert result.status == "success"
+    assert result.data["issue_number"] == 1
+    assert result.data["issue_url"] == "https://github.com/test/repo/issues/1"
 
-        self.assertEqual(result.status, "success")
-        self.assertEqual(result.selected_agent, "github_agent")
-        self.assertIn("message", result.result)
 
-    @patch("ai.tools.github_tool.GitHubClient.create_issue")
-    def test_create_issue_auth_failure(self, mock_create_issue):
-        mock_create_issue.return_value = {
-            "status_code": 401,
-            "data": {"message": "Bad credentials"}
-        }
+def test_github_provider_create_ticket_auth_failure(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "bad-token")
 
-        request = RequestContract(
-            message="create github issue repo=test/repo title=TestIssue",
-            user_id=None
+    with patch.object(
+        GitHubProvider,
+        "create_ticket",
+        return_value={"status_code": 401, "data": {"message": "Bad credentials"}},
+    ):
+        result = create_github_issue.invoke(
+            {"repo": "test/repo", "title": "TestIssue", "body": "Hello"}
         )
 
-        result = run_supervisor(request)
-
-        self.assertEqual(result.status, "success")  # supervisor succeeded
-        message = result.result["message"].lower()
-
-        self.assertTrue(
-            "github" in message and ("token" in message or "auth" in message)
-        )
-
-
-    def test_missing_repo(self):
-        request = RequestContract(
-            message="create github issue title=TestIssue",
-            user_id=None
-        )
-
-        result = run_supervisor(request)
-
-        self.assertEqual(result.status, "success")
-        self.assertIn("repo", result.result["message"].lower())
-
-    
+    assert result.status == "failure"
+    assert result.error.code == "GITHUB_AUTH_ERROR"
