@@ -44,7 +44,7 @@ def get_default_registry() -> AgentRegistry:
     registry.register(
         AgentSpec(
             name="document_agent",
-            description="Manages user documents (search, list, get, create, update, delete).",
+            description="Manages operational runbooks (search, list, get, create, update, delete).",
             execution_mode="sync",
             handler=get_document_agent,
         )

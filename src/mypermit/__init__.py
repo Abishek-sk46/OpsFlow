@@ -1,3 +1,3 @@
-from .client import permit_client
+from .client import get_permit_client
 
-__all__ = ['permit_client']
+__all__ = ["get_permit_client"]

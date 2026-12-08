@@ -4,15 +4,14 @@ from ai.core.llm import get_llm
 
 
 def get_document_agent(model=None, checkpointer=None):
-    llm_model = get_llm()
-
+    llm_model = model or get_llm()
 
     agent = create_react_agent(
         model=llm_model,
         tools=documents_tools,
-        prompt="You are a helpful assistant in managing a user's documents within this app",
-        name="document_agent",  # ✅ unique name
-        checkpointer=checkpointer
+        prompt="You are a helpful assistant for managing a user's operational runbooks within OpsFlow.",
+        name="document_agent",
+        checkpointer=checkpointer,
     )
 
     return agent
