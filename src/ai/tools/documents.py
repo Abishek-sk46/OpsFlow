@@ -38,7 +38,7 @@ def _extract_config(config: Optional[RunnableConfig]) -> tuple[Optional[object],
 def search_query_documents(
     query: str,
     limit: int = 5,
-    config: Optional[RunnableConfig] = None,
+    config: RunnableConfig = None,
 ):
     """
     Search the most recent runbooks for the current user.
@@ -69,7 +69,7 @@ def search_query_documents(
 @tool
 def list_documents(
     limit: int = 5,
-    config: Optional[RunnableConfig] = None,
+    config: RunnableConfig = None,
 ):
     """
     List the most recent active runbooks for the current user.
@@ -104,7 +104,7 @@ def list_documents(
 @tool
 def get_document(
     document_id: int,
-    config: Optional[RunnableConfig] = None,
+    config: RunnableConfig = None,
 ):
     """
     Get a runbook by its ID for the current user.
@@ -135,7 +135,7 @@ def get_document(
 def create_document(
     title: str,
     content: str,
-    config: Optional[RunnableConfig] = None,
+    config: RunnableConfig = None,
 ):
     """
     Create a new runbook to store for the user.
@@ -169,7 +169,7 @@ def create_document(
 @tool
 def delete_document(
     document_id: int,
-    config: Optional[RunnableConfig] = None,
+    config: RunnableConfig = None,
 ):
     """
     Delete a runbook for the current user.
@@ -199,7 +199,7 @@ def update_document(
     document_id: int,
     title: Optional[str] = None,
     content: Optional[str] = None,
-    config: Optional[RunnableConfig] = None,
+    config: RunnableConfig = None,
 ):
     """
     Update an existing runbook for the current user.

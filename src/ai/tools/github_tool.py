@@ -16,7 +16,7 @@ def create_github_issue(
     repo: str,
     title: str,
     body: str,
-    config: Optional[RunnableConfig] = None,
+    config: RunnableConfig = None,
 ):
     """
     Create a GitHub issue.
