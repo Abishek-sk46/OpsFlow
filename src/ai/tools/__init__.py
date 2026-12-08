@@ -1,7 +1,7 @@
 from .documents import documents_tools
-from .movie_discovery import movie_discovery_tools
+from .github_tool import github_tools
 
 __all__ = [
-    'documents_tools',
-    'movie_discovery_tools'
+    "documents_tools",
+    "github_tools",
 ]

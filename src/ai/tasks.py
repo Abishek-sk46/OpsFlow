@@ -1,9 +1,11 @@
 from types import SimpleNamespace
 import httpx
 from celery import shared_task
+from celery.exceptions import SoftTimeLimitExceeded
 from django.utils import timezone
 
 from ai.agents.github_agent import run_github_agent
+from ai.core.error_codes import TIMEOUT
 from ai.core.error_utils import map_exception_to_error_contract
 from ai.core.logger import log_event
 from ai.core.tracing import TraceContext
@@ -53,6 +55,20 @@ def execute_github_issue_task(self, request_data: dict):
 
     try:
         request_obj = Request.objects.get(request_id=request_id)
+        if request_obj.status == "completed":
+            log_event(
+                event="task_skipped_already_completed",
+                layer="celery",
+                request_id=request_id or "unknown",
+            )
+            return {
+                "status": "success",
+                "agent": request_data.get("agent", "github_agent"),
+                "output": "Already completed",
+                "error": None,
+                "meta": {"redelivery_skipped": True},
+            }
+
         request_obj.status = "processing"
         request_obj.save()
 
@@ -163,6 +179,37 @@ def execute_github_issue_task(self, request_data: dict):
         )
 
         return serialize_result(result)
+
+    except SoftTimeLimitExceeded as e:
+        log_event(
+            event="task_soft_time_limit_exceeded",
+            layer="celery",
+            request_id=request_id or "unknown",
+            error_code=TIMEOUT,
+            error_message="Task exceeded soft time limit",
+        )
+        trace.add_step(
+            layer="celery",
+            event="task_soft_time_limit_exceeded",
+            error_code=TIMEOUT,
+        )
+
+        if request_obj is not None:
+            request_obj.status = "failed"
+            request_obj.save()
+
+            Response.objects.update_or_create(
+                request=request_obj,
+                defaults={
+                    "output_data": None,
+                    "status": "failed",
+                    "error_code": TIMEOUT,
+                    "error_message": "Task execution timed out",
+                    "metadata": trace.to_dict(),
+                },
+            )
+
+        raise e
 
     except (httpx.TimeoutException, httpx.RequestError, TransientGitHubError) as e:
         retries = getattr(self.request, "retries", 0)

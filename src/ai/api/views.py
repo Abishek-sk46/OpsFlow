@@ -1,5 +1,4 @@
 from dataclasses import asdict
-import uuid
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError, transaction
@@ -66,8 +65,36 @@ class AgentQueryAPIView(APIView):
         idempotency_key = (
             raw_idempotency_key.strip() if raw_idempotency_key is not None else None
         ) or None
-        user_id = validated_data.get("user_id")
-        db_user_id = str(user_id) if user_id is not None else None
+
+        if idempotency_key and len(idempotency_key) > 128:
+            log_event(
+                event="validation_failed",
+                layer="api",
+                request_id=request_id,
+                error="Idempotency-Key exceeds 128 characters",
+            )
+            trace.add_step(
+                layer="api",
+                event="validation_failed",
+                error="Idempotency-Key exceeds 128 characters",
+            )
+            return Response(
+                {
+                    "status": "failure",
+                    "selected_agent": None,
+                    "result": None,
+                    "error": {
+                        "code": VALIDATION_ERROR,
+                        "message": "Idempotency-Key header must be 128 characters or fewer",
+                        "details": {"idempotency_key": ["Ensure this value has at most 128 characters."]},
+                    },
+                    "meta": trace.to_dict(),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user_id = request.user.id
+        db_user_id = str(request.user.id)
 
         try:
             with transaction.atomic():
@@ -225,7 +252,8 @@ class AgentRequestStatusAPIView(APIView):
     def get(self, request, request_id):
         try:
             request_obj = Request.objects.select_related("response").get(
-                request_id=request_id
+                request_id=request_id,
+                user_id=str(request.user.id),
             )
         except Request.DoesNotExist:
             return Response(

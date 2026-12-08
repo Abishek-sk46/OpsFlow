@@ -1,7 +1,5 @@
 from django.db import transaction
-from langgraph_supervisor import create_supervisor
 
-from ai.agents import get_document_agent, get_movie_discovery_agent
 from ai.core.contracts import SupervisorResultContract
 from ai.core.error_utils import map_exception_to_error_contract
 from ai.core.exceptions import RoutingAppError
@@ -10,32 +8,6 @@ from ai.core.logger import log_event
 from ai.core.registry import AgentRegistry, agent_registry
 from ai.models import Request, Response
 from ai.tasks import execute_github_issue_task
-
-
-def get_supervisor(model=None, checkpointer=None):
-    llm_model = model or get_llm()
-
-    return create_supervisor(
-        agents=[
-            get_document_agent(),
-            get_movie_discovery_agent(),
-        ],
-        model=llm_model,
-        prompt=(
-            "You manage a document management assistant (`document_agent`) "
-            "and a movie discovery assistant (`movie_agent`).\n\n"
-
-            "Routing rules:\n"
-            "- If the request is about documents, send it to `document_agent`.\n"
-            "- If the request is about movies, send it to `movie_agent`.\n\n"
-
-            "Response rules:\n"
-            "- Never just acknowledge.\n"
-            "- After receiving a tool or agent's result, summarize it in plain language for the user.\n"
-            "- If the tool returns a list (e.g., document titles), format it as a readable numbered list.\n"
-            "- If nothing is found, politely tell the user there are no results."
-        ),
-    ).compile(checkpointer=checkpointer)
 
 
 def route_request(request, registry: AgentRegistry = agent_registry, model=None) -> str:
@@ -99,20 +71,21 @@ def _extract_final_message(response):
     return str(last_message)
 
 
-def _extract_selected_agent(response):
+def _extract_selected_agent(response, registry: AgentRegistry = agent_registry):
     if not isinstance(response, dict):
         return None
 
     if response.get("selected_agent"):
         return response["selected_agent"]
 
+    registered_names = {spec.name for spec in registry.list_agents()}
     messages = response.get("messages", [])
     for message in reversed(messages):
         name = getattr(message, "name", None)
-        if name in {"document_agent", "movie_agent", "github_agent"}:
+        if name in registered_names:
             return name
 
-        if isinstance(message, dict) and message.get("name") in {"document_agent", "movie_agent", "github_agent"}:
+        if isinstance(message, dict) and message.get("name") in registered_names:
             return message["name"]
 
     return None
@@ -223,9 +196,9 @@ def run_supervisor(
                 meta={"async": True},
             )
 
-        supervisor = get_supervisor(model=model, checkpointer=checkpointer)
+        agent = spec.handler(model=model, checkpointer=checkpointer)
 
-        response = supervisor.invoke(
+        response = agent.invoke(
             {"messages": [("user", request.message)]},
             config={
                 "recursion_limit": 6,
@@ -237,7 +210,7 @@ def run_supervisor(
         )
 
         final_message = _extract_final_message(response)
-        resolved_agent = _extract_selected_agent(response) or spec.name
+        resolved_agent = _extract_selected_agent(response, registry=registry) or spec.name
 
         log_event(
             event="supervisor_succeeded",

@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'documents',  
     "rest_framework",
+    "rest_framework.authtoken",
     'ai',
 ]
 
@@ -138,7 +139,6 @@ STATIC_URL = 'static/'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 OPENAI_API_KEY = config('OPENAI_API_KEY', default=None, cast=str)
-TMDB_API_KEY = config('TMDB_API_KEY', default=None, cast=str)           
 
 PERMIT_API_KEY = config('PERMIT_API_KEY', default=None, cast=str)
 
@@ -165,6 +165,12 @@ else:
     }
 
 REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.TokenAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticated",
+    ],
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
