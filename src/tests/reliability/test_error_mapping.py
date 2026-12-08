@@ -23,4 +23,4 @@ def test_map_unknown_exception_to_internal_error_contract():
 
     assert result.code == "INTERNAL_ERROR"
     assert result.message == "An unexpected internal error occurred"
-    assert result.details == {"reason": "boom"}
+    assert result.details == {}

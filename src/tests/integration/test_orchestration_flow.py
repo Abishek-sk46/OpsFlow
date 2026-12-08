@@ -1,41 +1,39 @@
 from unittest.mock import patch
 
-from rest_framework.test import APIClient
+import pytest
 
-from ai.core.contracts import SupervisorResultContract, ErrorContract
+from ai.core.contracts import ErrorContract, SupervisorResultContract
 
 
-def test_api_to_supervisor_success_flow():
-    client = APIClient()
-
+@pytest.mark.django_db
+def test_api_to_supervisor_success_flow(auth_client):
     payload = {
-        "message": "find me action movies",
-        "user_id": 1,
+        "message": "list my runbooks",
         "context": {},
         "constraints": {},
     }
 
     mocked_result = SupervisorResultContract(
         status="success",
-        selected_agent="movie_agent",
+        selected_agent="document_agent",
         result={
-            "message": "Here are some action movies for you."
+            "message": "Here are your runbooks."
         },
         error=None,
         meta={},
     )
 
     with patch("ai.api.views.run_supervisor", return_value=mocked_result) as mock_run_supervisor:
-        response = client.post("/api/agent/query", payload, format="json")
+        response = auth_client.post("/api/agent/query", payload, format="json")
 
     assert response.status_code == 200
 
     data = response.json()
 
     assert data["status"] == "success"
-    assert data["selected_agent"] == "movie_agent"
+    assert data["selected_agent"] == "document_agent"
     assert data["result"] == {
-        "message": "Here are some action movies for you."
+        "message": "Here are your runbooks."
     }
     assert data["error"] is None
     assert "meta" in data
@@ -45,12 +43,10 @@ def test_api_to_supervisor_success_flow():
     mock_run_supervisor.assert_called_once()
 
 
-def test_api_to_supervisor_failure_flow():
-    client = APIClient()
-
+@pytest.mark.django_db
+def test_api_to_supervisor_failure_flow(auth_client):
     payload = {
-        "message": "find me action movies",
-        "user_id": 1,
+        "message": "list my runbooks",
         "context": {},
         "constraints": {},
     }
@@ -68,9 +64,9 @@ def test_api_to_supervisor_failure_flow():
     )
 
     with patch("ai.api.views.run_supervisor", return_value=mocked_result) as mock_run_supervisor:
-        response = client.post("/api/agent/query", payload, format="json")
+        response = auth_client.post("/api/agent/query", payload, format="json")
 
-    assert response.status_code == 200
+    assert response.status_code == 400
 
     data = response.json()
 
