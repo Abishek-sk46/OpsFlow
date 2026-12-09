@@ -43,6 +43,7 @@ INSTALLED_APPS = [
     'documents',  
     "rest_framework",
     "rest_framework.authtoken",
+    "drf_spectacular",
     'ai',
 ]
 
@@ -167,6 +168,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
@@ -176,6 +178,14 @@ REST_FRAMEWORK = {
         "user": "60/min",
         "agent_query": config("AGENT_QUERY_THROTTLE_RATE", default="20/min"),
     },
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "OpsFlow API",
+    "DESCRIPTION": "Fault-Tolerant Engineering Runbook & Incident Triage Backend",
+    "VERSION": "3.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
 }
 
 LOGGING = {
