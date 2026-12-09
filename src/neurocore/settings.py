@@ -174,7 +174,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "anon": "20/min",
         "user": "60/min",
-        "agent_query": "20/min",
+        "agent_query": config("AGENT_QUERY_THROTTLE_RATE", default="20/min"),
     },
 }
 
