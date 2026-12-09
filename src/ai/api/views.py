@@ -1,7 +1,12 @@
 from dataclasses import asdict
 
+from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+import redis
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -19,6 +24,26 @@ class AgentQueryAPIView(APIView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "agent_query"
 
+    @extend_schema(
+        request=AgentQuerySerializer,
+        parameters=[
+            OpenApiParameter(
+                name="Idempotency-Key",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.HEADER,
+                required=False,
+                description="Optional user-scoped idempotency key (max 128 chars).",
+            )
+        ],
+        responses={
+            200: OpenApiResponse(description="Synchronous agent execution completed."),
+            202: OpenApiResponse(description="Asynchronous agent execution queued (or replayed)."),
+            400: OpenApiResponse(description="Validation or execution failure."),
+            401: OpenApiResponse(description="Authentication credentials missing or invalid."),
+            429: OpenApiResponse(description="Rate limit exceeded."),
+        },
+        summary="Submit an agent query",
+    )
     def post(self, request):
         request_id = generate_request_id()
         trace = TraceContext(request_id=request_id)
@@ -249,6 +274,14 @@ class AgentQueryAPIView(APIView):
 
 
 class AgentRequestStatusAPIView(APIView):
+    @extend_schema(
+        responses={
+            200: OpenApiResponse(description="Request status and result payload."),
+            401: OpenApiResponse(description="Authentication credentials missing or invalid."),
+            404: OpenApiResponse(description="Request not found for authenticated user."),
+        },
+        summary="Poll asynchronous agent request status",
+    )
     def get(self, request, request_id):
         try:
             request_obj = Request.objects.select_related("response").get(
@@ -277,5 +310,71 @@ class AgentRequestStatusAPIView(APIView):
                 "created_at": request_obj.created_at,
             },
             status=status.HTTP_200_OK,
+        )
+
+
+class HealthCheckAPIView(APIView):
+    authentication_classes = []
+    permission_classes = []
+    throttle_classes = []
+
+    @extend_schema(
+        responses={
+            200: OpenApiResponse(description="Database and Redis are healthy."),
+            503: OpenApiResponse(description="One or more dependencies are degraded."),
+        },
+        summary="Liveness & dependency health check",
+    )
+    def get(self, request):
+        db_status = "ok"
+        redis_status = "ok"
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                cursor.fetchone()
+        except Exception as exc:
+            db_status = "error"
+            log_event(
+                event="healthcheck_db_failed",
+                layer="api",
+                request_id="healthcheck",
+                error_type=type(exc).__name__,
+            )
+
+        try:
+            redis_url = getattr(settings, "REDIS_URL", None)
+            if redis_url:
+                client = redis.from_url(
+                    redis_url,
+                    socket_connect_timeout=2,
+                    socket_timeout=2,
+                )
+                client.ping()
+            else:
+                cache.set("healthcheck_ping", "1", timeout=5)
+                if cache.get("healthcheck_ping") != "1":
+                    raise RuntimeError("Cache roundtrip failed")
+        except Exception as exc:
+            redis_status = "error"
+            log_event(
+                event="healthcheck_redis_failed",
+                layer="api",
+                request_id="healthcheck",
+                error_type=type(exc).__name__,
+            )
+
+        overall_ok = db_status == "ok" and redis_status == "ok"
+        return Response(
+            {
+                "status": "ok" if overall_ok else "degraded",
+                "database": db_status,
+                "redis": redis_status,
+            },
+            status=(
+                status.HTTP_200_OK
+                if overall_ok
+                else status.HTTP_503_SERVICE_UNAVAILABLE
+            ),
         )
 
