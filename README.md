@@ -105,6 +105,12 @@ curl http://localhost:8000/api/agent/requests/<request_id> \
 - Returns `200 OK` with `request_id`, `status` (`pending` | `queued` | `processing` | `completed` | `failed`), `output_data`, `error_code`, `error_message`, `metadata`, and `created_at`.
 - Returns `404 Not Found` if the request does not exist or belongs to another user.
 
+### 3. Health Check & OpenAPI Docs — `GET /health/` & `GET /api/docs/`
+
+- `GET /health/` — Public dependency check verifying live PostgreSQL (`SELECT 1`) and Redis (`PING`) connectivity (`200 OK` when healthy, `503 Service Unavailable` when degraded).
+- `GET /api/docs/` — Public Swagger UI powered by `drf-spectacular`.
+- `GET /api/schema/` — Public OpenAPI 3.0 JSON/YAML schema.
+
 ---
 
 ## Quick Start
