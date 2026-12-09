@@ -1,144 +1,132 @@
-# AI Agent System - Project Structure
+# OpsFlow (`v3.0.0`)
 
-## Folder Structure
+**Engineering Runbook & Incident Triage Backend** built with Django REST Framework, LangGraph, Celery, Redis, PostgreSQL, and Permit.io.
 
-```
-AI-AGENT/
-│
-├── src/                          # Main Django application
-│   ├── neurocore/               # Project settings and configuration
-│   │   ├── __init__.py
-│   │   ├── settings.py
-│   │   ├── urls.py
-│   │   ├── asgi.py
-│   │   └── wsgi.py
-│   │
-│   ├── ai/                       # AI agents and core AI logic
-│   │   ├── agents/              # Individual AI agents
-│   │   │   ├── document_agent.py
-│   │   │   ├── github_agent.py
-│   │   │   └── movie_agent.py
-│   │   │
-│   │   ├── tools/               # AI tools and integrations
-│   │   │   ├── documents.py
-│   │   │   ├── github_tool.py
-│   │   │   ├── movie_discovery.py
-│   │   │   └── clients/         # External API clients
-│   │   │       └── github_client.py
-│   │   │
-│   │   ├── supervisor/          # Multi-agent supervision
-│   │   │   └── main.py
-│   │   │
-│   │   ├── core/                # Core AI utilities
-│   │   │   ├── contracts.py
-│   │   │   ├── error_codes.py
-│   │   │   ├── error_utils.py
-│   │   │   ├── exceptions.py
-│   │   │   ├── llm.py
-│   │   │   ├── logger.py
-│   │   │   └── tracing.py
-│   │   │
-│   │   ├── api/                 # API endpoints and serializers
-│   │   │   ├── views.py
-│   │   │   ├── serializers.py
-│   │   │   └── urls.py
-│   │   │
-│   │   ├── models.py            # AI domain models
-│   │   ├── app.py               # Django app configuration
-│   │   └── migrations/          # Database migrations
-│   │
-│   ├── documents/               # Document management app
-│   │   ├── models.py
-│   │   ├── views.py
-│   │   ├── admin.py
-│   │   ├── apps.py
-│   │   ├── tests.py
-│   │   └── migrations/
-│   │
-│   ├── mypermit/                # Permission management client
-│   │   └── client.py
-│   │
-│   ├── tmdb/                    # TMDB movie API client
-│   │   └── client.py
-│   │
-│   ├── tests/                   # Test suite
-│   │   ├── test_smoke.py
-│   │   ├── api/                 # API tests
-│   │   │   └── test_query_endpoint.py
-│   │   ├── contracts/           # Contract tests
-│   │   │   └── test_contracts.py
-│   │   ├── integration/         # Integration tests
-│   │   │   ├── test_github_integration.py
-│   │   │   └── test_orchestration_flow.py
-│   │   ├── reliability/         # Error handling tests
-│   │   │   └── test_error_mapping.py
-│   │   └── supervisor/          # Supervisor tests
-│   │       └── test_main.py
-│   │
-│   ├── manage.py                # Django management script
-│   ├── db.sqlite3               # SQLite database
-│   ├── pytest.ini               # Pytest configuration
-│   └── TESTING.md               # Testing documentation
-│
-├── notebook/                    # Jupyter notebooks (examples and testing)
-│   ├── 1-hello.ipynb
-│   ├── 2-langgraph-django-tools.ipynb
-│   ├── 3-verify-ll-django.ipynb
-│   ├── 4-hello-world-ai-agent.ipynb
-│   ├── 5-agent-crud.ipynb
-│   ├── 6-tmdb-api-client.ipynb
-│   ├── 7-movie-discovery-ai-agent.ipynb
-│   ├── 8-multi-agent-supervisor.ipynb
-│   ├── 9-rolesandpermission.ipynb
-│   ├── 10-test.ipynb
-│   ├── 11-test_dock.ipynb
-│   └── setup.py
-│
-├── requirements.txt             # Python dependencies
-├── README.md                    # This file
-├── LICENSE                      # License information
-├── test_concurrency.py          # Concurrency tests
-│
-└── z/                           # Documentation/notes (misc)
-    └── R.md
+OpsFlow separates **fast, RBAC-protected internal runbook operations** (`200 OK` synchronous execution) from **slow, failure-prone external GitHub ticket creation** (`202 Accepted` asynchronous execution via Celery + Redis with status polling).
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Client["Client (Authorization: Token + Idempotency-Key)"]
+    API["DRF API: POST /api/agent/query\n(TokenAuthentication + Redis ScopedRateThrottle)"]
+    DB[("PostgreSQL 16\nRequest + Response + ToolExecution\nUniqueConstraint(user_id, idempotency_key)")]
+    Router["Pre-Execution Intent Router\n(AgentRegistry: explicit agent / keyword / LLM)"]
+    SyncAgent["Sync Runbook Agent (document_agent)\nDirect spec.handler() + Permit.io fail-closed RBAC"]
+    AsyncDispatch["Async Dispatch\ntransaction.on_commit() -> Celery"]
+    Worker["Celery Worker + Redis 7\nacks_late=True, 3x backoff retries, redelivery guard"]
+    Provider["TicketProvider -> GitHubProvider\nSync httpx.Client (5s timeout)"]
+    Poll["GET /api/agent/requests/&lt;request_id&gt;\nselect_related('response'), owner-scoped 404 IDOR check"]
+
+    Client --> API
+    API --> DB
+    API --> Router
+    Router -- "execution_mode = sync" --> SyncAgent
+    SyncAgent --> DB
+    SyncAgent -- "200 OK" --> Client
+    Router -- "execution_mode = async" --> AsyncDispatch
+    AsyncDispatch --> DB
+    AsyncDispatch -- "202 Accepted" --> Client
+    AsyncDispatch --> Worker
+    Worker --> Provider
+    Worker --> DB
+    Client -- "Poll" --> Poll
+    Poll --> DB
 ```
 
-## Directory Descriptions
+---
 
-### `/src/` - Main Application
+## Key Engineering Features
 
-Contains the Django project and all application code.
+- **Pre-Execution Hybrid Routing (`AgentRegistry`):** Routes requests *before* invoking LangGraph—explicit `agent` overrides and GitHub issue intents bypass unnecessary LLM calls, while sync runbook requests invoke `spec.handler()` directly (`recursion_limit: 6`).
+- **Atomic User-Scoped Idempotency:** Enforced in PostgreSQL via a partial `UniqueConstraint(fields=["user_id", "idempotency_key"], condition=Q(idempotency_key__isnull=False))`. Concurrent or retried requests replay the existing `Request`/`Response` with `X-Idempotent-Replay: true` without re-running agents or re-enqueueing Celery.
+- **Transactional Outbox Safety:** Async tasks are dispatched inside `django.db.transaction.on_commit(...)` after `Request` and `Response` are committed as `"queued"`, preventing worker `Request.DoesNotExist` races.
+- **Fault-Tolerant Celery Execution:** `execute_github_issue_task` runs with `acks_late=True`, `max_retries=3`, `retry_backoff=True`, `retry_jitter=True`, `soft_time_limit=50`, `time_limit=60`, `SoftTimeLimitExceeded` -> `TIMEOUT` handling, and a completed-state redelivery guard.
+- **Pluggable Ticketing (`TicketProvider`):** `GitHubProvider` wraps a synchronous `httpx.Client(timeout=5.0)` and raises `TransientGitHubError` on `429` / `5xx` so Celery retries transient failures while failing fast on `4xx` client errors.
+- **Auth, IDOR Protection & Fail-Closed RBAC:** DRF `TokenAuthentication` + `IsAuthenticated` on all endpoints, owner-scoped `GET /api/agent/requests/<request_id>` (`404` on cross-user access), Redis-backed `ScopedRateThrottle`, and fail-closed Permit.io checks (`read`, `create`, `update`, `delete`) on runbooks.
 
-### `/src/ai/` - AI Core System
+For deep-dive design tradeoffs and bug postmortems across Phases 1–4, see **[docs/interview_notes.md](docs/interview_notes.md)**.
 
-Hub for all AI-related functionality including agents, tools, supervisor, and core utilities.
+---
 
-### `/src/ai/agents/` - AI Agents
+## Measured Local Benchmarks
 
-Individual specialized agents for different domains (documents, GitHub, movies).
+Measured against the full Docker Compose stack (Django, Celery, PostgreSQL 16, Redis 7) using [benchmarks/run_benchmarks.py](benchmarks/run_benchmarks.py):
 
-### `/src/ai/tools/` - Tools & Integrations
+| Suite | Requests | p50 (ms) | p95 (ms) | min (ms) | max (ms) | Success % | 429s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Async `202 Accepted` (`github_agent`) | 20 | 120.23 | 149.27 | 70.79 | 150.12 | 100.0% | 0 |
 
-Reusable tools used by agents and external API clients for integration.
+| Concurrency & Idempotency Metric (50 concurrent / 10 keys) | Value |
+| --- | ---: |
+| Total Requests | 50 |
+| `5xx` Errors | 0 |
+| Unique `request_id`s Created | 10 (expected 10) |
+| `X-Idempotent-Replay: true` Responses | 40 (expected 40) |
+| Wall-Clock Duration | 1.368 s |
 
-### `/src/ai/supervisor/` - Agent Orchestration
+> *Note: At the default `20/min` `AGENT_QUERY_THROTTLE_RATE`, burst requests beyond quota return `HTTP 429 Too Many Requests` with `0` `5xx` errors; `AGENT_QUERY_THROTTLE_RATE=1000/min` was set locally to run the 50-request concurrency suite.*
 
-Manages multi-agent coordination and workflow orchestration.
+Reproduce locally:
+```bash
+python benchmarks/run_benchmarks.py --base-url http://localhost:8000 --token <YOUR_DRF_TOKEN>
+```
 
-### `/src/ai/core/` - Core Utilities
+---
 
-Common utilities for LLM, error handling, logging, and tracing.
+## API Reference
 
-### `/src/tests/` - Test Suite
+### 1. Submit Agent Query — `POST /api/agent/query`
 
-Comprehensive tests organized by test type (unit, integration, reliability).
+```bash
+curl -X POST http://localhost:8000/api/agent/query \
+  -H "Authorization: Token <YOUR_DRF_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: incident-checkout-001" \
+  -d '{
+    "message": "Create a GitHub issue in org/repo for checkout latency spike",
+    "agent": "github_agent"
+  }'
+```
 
-### `/notebook/` - Jupyter Notebooks
+- Returns `202 Accepted` (`status: "accepted"`, `result.request_id`, `result.status: "queued"`) for async agents (`github_agent`).
+- Returns `200 OK` (`status: "success"`, `result.message`) for sync agents (`document_agent`).
+- Replays with the same `Idempotency-Key` include `X-Idempotent-Replay: true`.
 
-Interactive notebooks for development, testing, and demonstrations.
+### 2. Poll Request Status — `GET /api/agent/requests/<request_id>`
 
-### Root Files
+```bash
+curl http://localhost:8000/api/agent/requests/<request_id> \
+  -H "Authorization: Token <YOUR_DRF_TOKEN>"
+```
 
-- `requirements.txt` - Python package dependencies
-- `LICENSE` - Project license
-- `test_concurrency.py` - Concurrency testing utilities
+- Returns `200 OK` with `request_id`, `status` (`pending` | `queued` | `processing` | `completed` | `failed`), `output_data`, `error_code`, `error_message`, `metadata`, and `created_at`.
+- Returns `404 Not Found` if the request does not exist or belongs to another user.
+
+---
+
+## Quick Start
+
+### 1. Configure Environment & Start Docker Compose
+
+```bash
+cp .env.example .env
+# Fill in SECRET_KEY, OPENAI_API_KEY, GITHUB_TOKEN, PERMIT_API_KEY
+docker compose up -d --build
+```
+
+### 2. Create a User & DRF Auth Token
+
+```bash
+docker compose exec web python manage.py createsuperuser
+docker compose exec web python manage.py drf_create_token <username>
+```
+
+### 3. Run the Test Suite
+
+```bash
+cd src
+pytest -v
+```
