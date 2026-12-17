@@ -4,7 +4,6 @@ langgraph
 python-decouple
 python-dotenv
 permit
-langgraph-supervisor
 djangorestframework
 drf-spectacular
 gunicorn
@@ -12,7 +11,6 @@ psycopg2-binary
 celery>=5.3.0
 redis>=5.0.0
 httpx
-requests
 pytest
 pytest-django
 pytest-cov
