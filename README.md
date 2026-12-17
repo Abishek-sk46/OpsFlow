@@ -47,7 +47,7 @@ flowchart TD
 - **Pluggable Ticketing (`TicketProvider`):** `GitHubProvider` wraps a synchronous `httpx.Client(timeout=5.0)` and raises `TransientGitHubError` on `429` / `5xx` so Celery retries transient failures while failing fast on `4xx` client errors.
 - **Auth, IDOR Protection & Fail-Closed RBAC:** DRF `TokenAuthentication` + `IsAuthenticated` on all endpoints, owner-scoped `GET /api/agent/requests/<request_id>` (`404` on cross-user access), Redis-backed `ScopedRateThrottle`, and fail-closed Permit.io checks (`read`, `create`, `update`, `delete`) on runbooks.
 
-For deep-dive design tradeoffs and bug postmortems across Phases 1–4, see **[docs/interview_notes.md](docs/interview_notes.md)**.
+For deep-dive design tradeoffs and bug postmortems across Phases 1–4, see **[memory-bank/docs/interview_notes.md](memory-bank/docs/interview_notes.md)**.
 
 ---
 
