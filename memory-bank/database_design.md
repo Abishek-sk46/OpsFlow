@@ -1,154 +1,120 @@
-# Database Design
+# Database Design — OpsFlow (`v3.0.0`)
 
-## 1. Engine & connection
+## 1. Engine & Connection
 
-Configured in `src/neurocore/settings.py` (`DATABASES["default"]`):
+Configured in [src/neurocore/settings.py](file:///c:/Projects/AI-AGENT/src/neurocore/settings.py) via `python-decouple` environment variables:
 
-| Setting | Value |
-|---------|-------|
-| ENGINE | `django.db.backends.postgresql` |
-| NAME | `ai_orchestration_db` |
-| USER / PASSWORD | `postgres` / `postgres` (hardcoded) |
-| HOST / PORT | `localhost` / `5433` |
+| Setting | Env Var | Default |
+| --- | --- | --- |
+| `ENGINE` | — | `django.db.backends.postgresql` |
+| `NAME` | `DB_NAME` | `ai_orchestration_db` |
+| `USER` | `DB_USER` | `postgres` |
+| `PASSWORD` | `DB_PASSWORD` | `postgres` |
+| `HOST` | `DB_HOST` | `localhost` (`db` in Docker Compose) |
+| `PORT` | `DB_PORT` | `5433` (`5432` in Docker Compose) |
 
-`DEFAULT_AUTO_FIELD = django.db.models.BigAutoField`, so every table has a `BigAutoField` primary key `id`. `USE_TZ = True` — all `DateTimeField`s are timezone-aware (UTC).
+- `DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"` (`id` primary key on every table) and `USE_TZ = True` (UTC `DateTimeField`s).
+- **Test runs:** [src/conftest.py](file:///c:/Projects/AI-AGENT/src/conftest.py) overrides `DATABASES["default"]` to SQLite `:memory:` when `USE_SQLITE_FOR_TESTS=1` (default) so `pytest` runs without a live PostgreSQL server.
 
-> A legacy `src/db.sqlite3` file exists on disk but is **gitignored and untracked** (not committed — verified via `git ls-files`) and is **not** used by the active settings.
+---
 
-## 2. Models overview
+## 2. Models Overview
 
-Two Django apps own tables:
-
-- **`ai`** — orchestration audit trail: `Request`, `Response`, `ToolExecution`.
-- **`documents`** — domain data: `Document`.
+Two Django apps own domain and orchestration tables:
+- **`ai`** ([src/ai/models.py](file:///c:/Projects/AI-AGENT/src/ai/models.py)): `Request`, `Response`, `ToolExecution`.
+- **`documents`** ([src/documents/models.py](file:///c:/Projects/AI-AGENT/src/documents/models.py)): `Document`.
 
 ```text
- documents.Document ──(owner FK)──▶ auth.User
-                                       │
- ai.Request ◀──(OneToOne)── ai.Response
-     ▲
-     └──────(FK)────── ai.ToolExecution
+auth.User ◀──(owner FK)── documents.Document
+
+ai.Request ◀──(OneToOneField)── ai.Response
+    ▲
+    └────────(ForeignKey)────── ai.ToolExecution
 ```
 
-`Request` is the hub of the audit model: one `Response` per request (1:1) and many `ToolExecution`s per request (1:N).
+---
 
-## 3. Table definitions
+## 3. Table Definitions & Constraints
 
-### 3.1 `ai.Request` (`ai/models.py`)
-One row per inbound API call.
+### 3.1 `ai.Request` (`src/ai/models.py`)
+One row per unique inbound API request.
 
-| Column | Type | Constraints | Notes |
-|--------|------|-------------|-------|
-| `id` | BigAutoField | PK | |
-| `request_id` | CharField(100) | **unique** | UUID4 string from `generate_request_id()`. |
-| `user_id` | CharField(100) | null, blank | Stored as text even though the API accepts an integer. |
-| `input_text` | TextField | not null | The user's message. |
-| `status` | CharField(20) | default `pending` | `pending` → `success` / `failure`. |
-| `created_at` | DateTimeField | auto_now_add | |
+| Column | Type | Constraints / Indexes | Notes |
+| --- | --- | --- | --- |
+| `id` | `BigAutoField` | PK | |
+| `request_id` | `CharField(100)` | `unique=True` | UUID4 string from `generate_request_id()`. |
+| `user_id` | `CharField(100)` | `null=True, blank=True` | Stored as `str(request.user.id)` (derived from DRF Token Auth). |
+| `idempotency_key` | `CharField(128)` | `null=True, blank=True, db_index=True` | Optional `Idempotency-Key` header (max 128 chars). |
+| `input_text` | `TextField` | not null | Validated `message` (max 4000 chars). |
+| `status` | `CharField(20)` | `default="pending"`, indexed | `pending` → `queued` → `processing` → `completed` / `failed`. |
+| `created_at` | `DateTimeField` | `auto_now_add=True` | |
 
-`__str__` returns `request_id`.
+- **Constraints & Indexes (`Request.Meta`):**
+  - Partial `UniqueConstraint(fields=["user_id", "idempotency_key"], condition=Q(idempotency_key__isnull=False), name="unique_user_idempotency_key")` — enforces atomic user-scoped idempotency at the database layer.
+  - `Index(fields=["user_id", "created_at"])`
+  - `Index(fields=["status"])`
 
-### 3.2 `ai.Response` (`ai/models.py`)
-Exactly one row per `Request`, written by the supervisor after execution.
-
-| Column | Type | Constraints | Notes |
-|--------|------|-------------|-------|
-| `id` | BigAutoField | PK | |
-| `request` | OneToOneField → `Request` | CASCADE, `related_name="response"` | |
-| `output_data` | JSONField | null, blank | Sync: `{message, agent}`. Async: `{task_id, status}`. |
-| `status` | CharField(20) | not null | `success` / `failure` / `pending`. |
-| `error_code` | CharField(100) | null, blank | Mirrors `ErrorContract.code`. |
-| `error_message` | TextField | null, blank | Mirrors `ErrorContract.message`. |
-| `metadata` | JSONField | null, blank | e.g. `{task_id}` for async dispatch. |
-| `created_at` | DateTimeField | auto_now_add | |
-
-### 3.3 `ai.ToolExecution` (`ai/models.py`)
-One row per tool invocation — **currently written only by the GitHub tool** (`create_github_issue`).
+### 3.2 `ai.Response` (`src/ai/models.py`)
+One row per `Request`, created or updated via `Response.objects.update_or_create(request=request_obj, defaults={...})`.
 
 | Column | Type | Constraints | Notes |
-|--------|------|-------------|-------|
-| `id` | BigAutoField | PK | |
-| `request` | ForeignKey → `Request` | CASCADE, `related_name="tool_executions"` | |
-| `tool_name` | CharField(100) | not null | e.g. `create_github_issue`. |
-| `input_data` | JSONField | not null | Tool arguments (`repo`, `title`, `body`). |
-| `output_data` | JSONField | null, blank | Success payload. |
-| `status` | CharField(20) | not null | `success` / `failure`. |
-| `error_code` | CharField(100) | null, blank | |
-| `error_message` | TextField | null, blank | |
-| `started_at` | DateTimeField | auto_now_add | |
-| `finished_at` | DateTimeField | null, blank | Set explicitly to `timezone.now()`. |
+| --- | --- | --- | --- |
+| `id` | `BigAutoField` | PK | |
+| `request` | `OneToOneField -> Request` | `on_delete=CASCADE`, `related_name="response"` | |
+| `output_data` | `JSONField` | `null=True, blank=True` | Queued: `{"message": "Request queued"}`; Completed: `{"message": ..., "agent": ...}`. |
+| `status` | `CharField(20)` | not null | `queued` / `completed` / `failed`. |
+| `error_code` | `CharField(100)` | `null=True, blank=True` | e.g., `INTERNAL_ERROR`, `TIMEOUT`, `AGENT_EXECUTION_FAILED`. |
+| `error_message` | `TextField` | `null=True, blank=True` | Sanitized error message. |
+| `metadata` | `JSONField` | `null=True, blank=True` | `{"async": True}` when queued; `trace.to_dict()` upon Celery completion/failure. |
+| `created_at` | `DateTimeField` | `auto_now_add=True` | |
 
-### 3.4 `documents.Document` (`documents/models.py`)
-Domain data manipulated by the document agent's tools.
+### 3.3 `ai.ToolExecution` (`src/ai/models.py`)
+Execution audit record created once per async GitHub task run in `execute_github_issue_task` (`src/ai/tasks.py`).
 
 | Column | Type | Constraints | Notes |
-|--------|------|-------------|-------|
-| `id` | BigAutoField | PK | |
-| `owner` | ForeignKey → `settings.AUTH_USER_MODEL` | CASCADE | Tools filter `owner_id=user_id`. |
-| `title` | CharField(255) | default `'Title'` | |
-| `content` | TextField | blank, null | |
-| `active` | BooleanField | default `True` | Soft flag; tools filter `active=True`. |
-| `created_at` | DateTimeField | auto_now_add | |
-| `updated_at` | DateTimeField | auto_now | |
+| --- | --- | --- | --- |
+| `id` | `BigAutoField` | PK | |
+| `request` | `ForeignKey -> Request` | `on_delete=CASCADE`, `related_name="tool_executions"` | |
+| `tool_name` | `CharField(100)` | not null | `"github_create_issue"`. |
+| `input_data` | `JSONField` | not null | Task `request_data` payload. |
+| `output_data` | `JSONField` | `null=True, blank=True` | `{"message": ..., "agent": "github_agent"}` on success. |
+| `status` | `CharField(20)` | not null | `success` / `failure`. |
+| `error_code` | `CharField(100)` | `null=True, blank=True` | |
+| `error_message` | `TextField` | `null=True, blank=True` | |
+| `started_at` | `DateTimeField` | `default=timezone.now` | Explicit pre-execution timestamp (not `auto_now_add`). |
+| `finished_at` | `DateTimeField` | `null=True, blank=True` | Explicit post-execution `timezone.now()`. |
 
-Plus Django's built-in tables: `auth_user`, `auth_*`, `django_admin_log`, `django_session`, `django_content_type`, `django_migrations`.
+### 3.4 `documents.Document` (`src/documents/models.py`)
+User-owned operational runbooks manipulated by `document_agent` tools.
 
-## 4. Relationships & cascade behavior
+| Column | Type | Constraints | Notes |
+| --- | --- | --- | --- |
+| `id` | `BigAutoField` | PK | |
+| `owner` | `ForeignKey -> AUTH_USER_MODEL` | `on_delete=CASCADE` | Tools filter `owner_id=user_id`. |
+| `title` | `CharField(255)` | `default="Title"` | |
+| `content` | `TextField` | `blank=True, null=True` | |
+| `active` | `BooleanField` | `default=True` | Tools filter `active=True`. |
+| `created_at` | `DateTimeField` | `auto_now_add=True` | |
+| `updated_at` | `DateTimeField` | `auto_now=True` | |
 
-| From | To | Type | on_delete | Reverse accessor |
-|------|----|------|-----------|------------------|
-| `Response.request` | `Request` | 1:1 | CASCADE | `request.response` |
-| `ToolExecution.request` | `Request` | N:1 | CASCADE | `request.tool_executions` |
-| `Document.owner` | `auth.User` | N:1 | CASCADE | `user.document_set` |
+---
 
-Deleting a `Request` removes its `Response` and all `ToolExecution`s. Deleting a user removes all their `Document`s.
+## 4. Lifecycle Write Patterns
 
-## 5. Write patterns (who writes what, when)
+1. **Ingress (`AgentQueryAPIView.post`):** Creates `Request(status="pending", user_id=str(request.user.id), idempotency_key=...)` inside `transaction.atomic()`. On `IntegrityError`, replays the existing `Request`/`Response` with `X-Idempotent-Replay: true`.
+2. **Sync (`run_supervisor` → `document_agent`):** Updates `Request.status` to `"completed"` (or `"failed"`) and upserts `Response` via `update_or_create`.
+3. **Async Dispatch (`run_supervisor` → `github_agent`):** Inside `transaction.atomic()`, updates `Request.status = "queued"`, upserts `Response(status="queued")`, and registers `transaction.on_commit(lambda: execute_github_issue_task.delay(payload))`.
+4. **Celery Worker (`execute_github_issue_task`):** Skips if `request_obj.status == "completed"`; otherwise sets `"processing"`, records `started_at`/`finished_at` around `run_github_agent()`, writes one `ToolExecution` row, and updates `Request` + `Response` via `update_or_create` to `"completed"` or `"failed"`.
+5. **Polling (`AgentRequestStatusAPIView.get`):** Reads `Request.objects.select_related("response").get(request_id=request_id, user_id=str(request.user.id))` in `<= 2` SQL queries.
 
-| Event | Table | Written by |
-|-------|-------|-----------|
-| Request received & validated | `Request` (`pending`) | `AgentQueryAPIView.post` |
-| Sync agent success | `Request`→`success`, new `Response` (`success`, `{message, agent}`) | `run_supervisor` |
-| GitHub routed (async) | `Request`→`pending`, new `Response` (`pending`, `{task_id}`) | `run_supervisor` |
-| Any exception | `Request`→`failure`, new `Response` (`failure`, `error_code`/`error_message`) | `run_supervisor` |
-| GitHub tool runs | `ToolExecution` (success or failure) | `create_github_issue` tool |
+---
 
-> Note: when GitHub is routed, the synchronous path writes a `pending` `Response`; the async worker that ultimately creates the issue does **not** update that `Response` — the final issue outcome lives only in the Celery result backend (Redis db 1). This is a gap worth confirming (see §8).
-
-## 6. JSON field shapes
-
-```jsonc
-// Response.output_data — sync success
-{ "message": "<final assistant text>", "agent": "document_agent" }
-
-// Response.output_data — async dispatch
-{ "task_id": "<celery-uuid>", "status": "pending" }
-
-// Response.metadata — async dispatch
-{ "task_id": "<celery-uuid>" }
-
-// ToolExecution.input_data — github
-{ "repo": "owner/repo", "title": "...", "body": "..." }
-
-// ToolExecution.output_data — github success
-{ "issue_url": "https://github.com/...", "issue_number": 12, "title": "..." }
-```
-
-## 7. Migrations
+## 5. Migrations
 
 | App | Migration | Contents |
-|-----|-----------|----------|
+| --- | --- | --- |
 | `documents` | `0001_initial` | Creates `Document`. |
-| `ai` | `0001_initial` | Creates `Request`, `Response`, `ToolExecution` (original schema with `output_text`/`error`). |
-| `ai` | `0002_rename_error_response_error_message_and_more` | Renames `error`→`error_message` (Response, ToolExecution); drops `Response.output_text`; adds `Response.output_data`/`error_code`/`status`, `ToolExecution.error_code`; sets `Request.status` default `pending`. |
-
-The current `models.py` reflects the post-`0002` schema.
-
-## 8. Observations / areas to confirm
-
-1. **`user_id` type drift.** API serializer accepts `IntegerField`; `Request.user_id` is `CharField(100)`; document tools filter `Document.owner_id=user_id` (an integer FK) while Permit checks cast to `f"{user_id}"`. Confirm the intended identity type end-to-end.
-2. **Async outcome not persisted to `Response`.** The GitHub worker's final result is not written back to the `pending` `Response`; only `ToolExecution` (inside the tool) and the Celery result backend hold it.
-3. **`ToolExecution` only for GitHub.** Document and movie tool calls create no `ToolExecution` rows, so tool-level audit is incomplete for two of three domains.
-4. **Hardcoded credentials.** DB user/password/host/port live in `settings.py` rather than environment variables.
-5. **No explicit indexes** beyond the `request_id` unique constraint and FK indexes; high-volume queries on `Request.status`/`created_at` or `Document.owner`+`active` would benefit from composite indexes.
-6. **`Document.owner` vs `owner_id`.** Tools never validate that the `user_id` corresponds to a real `auth.User`; an invalid id simply yields empty querysets.
+| `ai` | `0001_initial` | Creates `Request`, `Response`, `ToolExecution`. |
+| `ai` | `0002_rename_error_response_error_message_and_more` | Aligns `Response` and `ToolExecution` error/output fields. |
+| `ai` | `0003_request_idempotency_key_and_more` | Adds `Request.idempotency_key`, `unique_user_idempotency_key`, and `(user_id, created_at)` / `status` indexes. |
+| `ai` | `0004_alter_toolexecution_started_at` | Changes `ToolExecution.started_at` from `auto_now_add=True` to `default=timezone.now`. |
